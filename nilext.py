@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-nilext - usa tu movil Android como monitor extendido de tu PC (Linux/X11).
+"""nilext - usa tu movil Android como monitor extendido de tu PC (X11).
 
-    nilext --list                lista ventanas disponibles
-    nilext "Firefox"             manda esa ventana al movil
-    nilext --port 9000           cambia el puerto
-
-Requisitos: adb (android-tools-adb), xdotool, wmctrl, mss, pillow.
-El movil ve la ventana por http://localhost:PUERTO (adb reverse).
-Los toques en el movil se inyectan como clics en la ventana del PC.
+    nilext --list          lista ventanas
+    nilext "Firefox"       envia esa ventana al movil
 """
 
 import argparse
@@ -26,19 +20,18 @@ import mss
 from PIL import Image
 
 FPS = 15
-QUALITY = 70          # calidad JPEG del stream
+QUALITY = 70
 PORT = 8000
 
 state = {
     "win_id": None,
-    "geom": (0, 0, 800, 600),   # x, y, w, h en el PC
-    "frame": None,              # bytes JPEG del ultimo frame
+    "geom": (0, 0, 800, 600),
+    "frame": None,
     "lock": threading.Lock(),
-    "dev": "1080x2400",         # resolucion del movil
+    "dev": "1080x2400",
 }
 
 
-# ------------------------------------------------------------- utilidades
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
 
@@ -49,16 +42,14 @@ def adb(*args, timeout=15):
 
 
 def check_deps():
-    for tool in ("adb", "xdotool"):
+    for tool in ("adb", "xdotool", "wmctrl"):
         if not run(["which", tool]):
-            sys.exit(f"[!] Falta {tool}. Instala: sudo apt install {tool}")
+            sys.exit("[!] Falta %s. Instala: sudo apt install %s" % (tool, tool))
 
 
-# ------------------------------------------------------------- ventanas X11
 def list_windows():
-    out = run(["wmctrl", "-l"])
     wins = []
-    for line in out.splitlines():
+    for line in run(["wmctrl", "-l"]).splitlines():
         parts = line.split(None, 3)
         if len(parts) == 4:
             wins.append((parts[0], parts[3]))
@@ -66,21 +57,19 @@ def list_windows():
 
 
 def find_window(title):
-    out = run(["xdotool", "search", "--name", title])
-    ids = out.splitlines()
+    ids = run(["xdotool", "search", "--name", title]).splitlines()
     if not ids:
-        sys.exit(f"[!] Ninguna ventana coincide con '{title}'")
+        sys.exit("[!] Ninguna ventana coincide con '%s'" % title)
     return ids[-1]
 
 
 def get_geometry(win_id):
     out = run(["xdotool", "getwindowgeometry", "--shell", win_id])
-    vals = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    vals = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
     return (int(vals.get("X", 0)), int(vals.get("Y", 0)),
             int(vals.get("WIDTH", 800)), int(vals.get("HEIGHT", 600)))
 
 
-# ------------------------------------------------------------ captura
 def capture_loop():
     with mss.mss() as sct:
         while True:
@@ -88,10 +77,9 @@ def capture_loop():
             try:
                 shot = sct.grab({"left": x, "top": y, "width": w, "height": h})
                 img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                # escala al ancho del movil para ahorrar ancho de banda
                 try:
                     dw, dh = map(int, state["dev"].split("x"))
-                    if dw > dh:                       # movil en horizontal
+                    if dw > dh:
                         dw, dh = dh, dw
                     scale = dw / img.width
                     img = img.resize((dw, int(img.height * scale)), Image.LANCZOS)
@@ -106,11 +94,10 @@ def capture_loop():
             time.sleep(1.0 / FPS)
 
 
-# ------------------------------------------------------------ servidor web
 PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,
-user-scalable=no"><title>nilext</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>nilext</title>
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden}
 #v{width:100%;height:100%;object-fit:contain;touch-action:none}
@@ -122,19 +109,19 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden}
 const v=document.getElementById('v');
 document.getElementById('fs').onclick=()=>document.documentElement.requestFullscreen();
 let busy=false;
-function send(x,y){ if(busy)return; busy=true;
-  fetch('/touch',{method:'POST',body:JSON.stringify({x:x,y:y})}).finally(()=>busy=false);}
+function send(x,y){if(busy)return;busy=true;
+fetch('/touch',{method:'POST',body:JSON.stringify({x:x,y:y})}).finally(()=>busy=false);}
 v.addEventListener('pointerdown',e=>{const r=v.getBoundingClientRect();
-  send((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height);});
+send((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height);});
 v.onerror=()=>setTimeout(()=>{v.src='/stream?'+Date.now()},1500);
 </script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):  # silencia el log
+    def log_message(self, *a):
         pass
 
-    def _reply(self, body, ctype="text/html", status=200):
+    def _reply(self, body, ctype="text/plain", status=200):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -147,67 +134,58 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
-            last = object()
-            while self.connection and not self.wfile.closed:
+            last = None
+            while True:
                 with state["lock"]:
                     frame = state["frame"]
                 if frame and frame is not last:
                     try:
-                        self.wfile.write(
-                            b"--frame\r\nContent-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(frame)}\r\n\r\n".encode()
-                            + frame + b"\r\n")
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                         + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
                         self.wfile.flush()
                         last = frame
                     except (BrokenPipeError, ConnectionResetError):
                         return
                 time.sleep(1.0 / FPS)
         elif self.path.startswith("/ping"):
-            self._reply(b"ok", "text/plain")
+            self._reply(b"ok")
         else:
-            self._reply(PAGE.encode())
+            self._reply(PAGE.encode(), "text/html")
 
     def do_POST(self):
         if self.path.startswith("/touch"):
             n = int(self.headers.get("Content-Length", 0))
-            data = json.loads(self.rfile.read(n) or "{}")
-            x, y = state["geom"][0] + data.get("x", 0) * state["geom"][2], \
-                   state["geom"][1] + data.get("y", 0) * state["geom"][3]
+            data = json.loads(self.rfile.read(n) or b"{}")
+            gx, gy, gw, gh = state["geom"]
+            x = gx + data.get("x", 0) * gw
+            y = gy + data.get("y", 0) * gh
             run(["xdotool", "mousemove", str(int(x)), str(int(y)), "click", "1"])
-            self._reply(b"ok", "text/plain")
+            self._reply(b"ok")
         else:
             self.send_response(404)
             self.end_headers()
 
 
-# ------------------------------------------------------------ adb / movil
 def setup_adb(port):
     devs = [l.split("\t")[0] for l in adb("devices").splitlines()[1:] if "\tdevice" in l]
     if not devs:
-        sys.exit("[!] No hay movil conectado. Activa 'Depuracion USB' y autoriza el PC.")
-    print(f"[+] Movil detectado: {devs[0]}")
-
-    out = adb("shell", "wm", "size")
-    m = re.search(r"(\d+x\d+)", out)
+        sys.exit("[!] No hay movil conectado. Activa Depuracion USB y autoriza el PC.")
+    print("[+] Movil detectado: %s" % devs[0])
+    m = re.search(r"(\d+x\d+)", adb("shell", "wm", "size"))
     if m:
         state["dev"] = m.group(1)
-
-    adb("reverse", f"tcp:{port}", f"tcp:{port}")
-    print(f"[+] adb reverse listo: movil -> localhost:{port}")
-
-    url = f"http://localhost:{port}"
-    # abre el navegador del movil ya apuntando a la ventana
+    adb("reverse", "tcp:%d" % port, "tcp:%d" % port)
+    print("[+] adb reverse listo")
+    url = "http://localhost:%d" % port
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url)
-    print(f"[+] Navegador abierto en el movil: {url}")
-    print("[i] Toca 'PANTALLA COMPLETA' en el movil y rota a horizontal.")
+    print("[+] Navegador abierto en el movil: %s" % url)
 
 
-# ------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser(prog="nilext",
-        description="Movil como monitor extendido de tu PC via adb")
-    ap.add_argument("ventana", nargs="?", help="titulo de la ventana a compartir")
-    ap.add_argument("--list", action="store_true", help="listar ventanas")
+                                 description="Movil como monitor extendido via adb")
+    ap.add_argument("ventana", nargs="?", help="titulo de la ventana")
+    ap.add_argument("--list", action="store_true")
     ap.add_argument("--port", type=int, default=PORT)
     args = ap.parse_args()
 
@@ -215,30 +193,26 @@ def main():
 
     if args.list:
         for wid, name in list_windows():
-            print(f"{wid}  {name}")
+            print("%s  %s" % (wid, name))
         return
 
-    win = args.ventana or sys.argv[0]
-    if not args.ventana:
+    if args.ventana:
+        state["win_id"] = find_window(args.ventana)
+    else:
         wins = list_windows()
         if not wins:
             sys.exit("[!] No hay ventanas abiertas.")
-        print("Ventanas disponibles:")
         for i, (wid, name) in enumerate(wins):
-            print(f"  [{i}] {name}")
-        idx = int(input("Numero de ventana: "))
-        state["win_id"], title = wins[idx]
-    else:
-        state["win_id"] = find_window(args.ventana)
+            print("  [%d] %s" % (i, name))
+        state["win_id"] = wins[int(input("Numero de ventana: "))][0]
 
     state["geom"] = get_geometry(state["win_id"])
-    print(f"[+] Ventana {state['win_id']} en {state['geom']}")
+    print("[+] Ventana %s en %s" % (state["win_id"], state["geom"]))
 
     setup_adb(args.port)
-
     threading.Thread(target=capture_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"[+] Streaming a {FPS} fps. Ctrl+C para salir.")
+    print("[+] Streaming a %d fps. Ctrl+C para salir." % FPS)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
