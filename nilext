@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 PORT=5900
-VIRTUAL_DISPLAY=:1
+VIRTUAL_DISPLAY=""
 BASE="$HOME/.local/state/nilext"
 mkdir -p "$BASE"
 
@@ -55,7 +55,7 @@ stop_services() {
     if [[ -s "$BASE/device" ]]; then
         adb -s "$(cat "$BASE/device")" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true
     fi
-    rm -f "$BASE/device"
+    rm -f "$BASE/device" "$BASE/display"
     log "Escritorio virtual detenido."
 }
 
@@ -77,6 +77,8 @@ launch_virtual_app() {
         exit 1
     }
 
+    VIRTUAL_DISPLAY=$(cat "$BASE/display" 2>/dev/null || true)
+    [[ "$VIRTUAL_DISPLAY" =~ ^:[0-9]+$ ]] || { log "No se encontro el display virtual activo."; exit 1; }
     local app="$1"
     shift
     command -v "$app" >/dev/null 2>&1 || {
@@ -142,28 +144,31 @@ if (( W < H )); then
 fi
 
 cleanup_stale_display
-if [[ -e /tmp/.X1-lock || -S /tmp/.X11-unix/X1 ]]; then
-    LOCK_PID=$(tr -cd '0-9' < /tmp/.X1-lock 2>/dev/null || true)
-    OWNER="desconocido"
-    if [[ "$LOCK_PID" =~ ^[0-9]+$ ]] && kill -0 "$LOCK_PID" 2>/dev/null; then
-        OWNER=$(ps -p "$LOCK_PID" -o comm= 2>/dev/null | xargs || echo "desconocido")
+# Elegir un display libre sin detener ni modificar servidores X ajenos.
+DISPLAY_NUMBER=1
+while (( DISPLAY_NUMBER <= 20 )); do
+    if [[ ! -e "/tmp/.X${DISPLAY_NUMBER}-lock" && ! -S "/tmp/.X11-unix/X${DISPLAY_NUMBER}" ]]; then
+        break
     fi
-    fail "El display :1 sigue activo (PID: ${LOCK_PID:-?}, proceso: $OWNER). No lo eliminare porque podria ser otro escritorio X."
-fi
+    ((DISPLAY_NUMBER+=1))
+done
+(( DISPLAY_NUMBER <= 20 )) || fail "No hay displays X libres entre :1 y :20."
+VIRTUAL_DISPLAY=":$DISPLAY_NUMBER"
 printf '%s\n' "$DEVICE" > "$BASE/device"
+printf '%s\n' "$VIRTUAL_DISPLAY" > "$BASE/display"
 
-log "Iniciando Xvfb :1 en ${W}x${H}..."
-start_group xvfb Xvfb :1 -screen 0 "${W}x${H}x24" -ac +extension RANDR -noreset
+log "Iniciando Xvfb $VIRTUAL_DISPLAY en ${W}x${H}..."
+start_group xvfb Xvfb "$VIRTUAL_DISPLAY" -screen 0 "${W}x${H}x24" -ac +extension RANDR -noreset
 sleep 2
 kill -0 "$(cat "$BASE/xvfb.pid")" 2>/dev/null || fail "Xvfb no pudo iniciar; revisa $BASE/xvfb.log."
 
 log "Iniciando XFCE independiente..."
-start_group xfce dbus-run-session -- env -u SESSION_MANAGER DISPLAY=:1 XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 startxfce4
+start_group xfce dbus-run-session -- env -u SESSION_MANAGER DISPLAY="$VIRTUAL_DISPLAY" XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 startxfce4
 sleep 7
 kill -0 "$(cat "$BASE/xfce.pid")" 2>/dev/null || fail "XFCE no pudo iniciar; revisa $BASE/xfce.log."
 
 log "Iniciando VNC local para AVNC..."
-start_group vnc x11vnc -display :1 -forever -shared -nopw -localhost -rfbport "$PORT" -xkb -repeat -quiet
+start_group vnc x11vnc -display "$VIRTUAL_DISPLAY" -forever -shared -nopw -localhost -rfbport "$PORT" -xkb -repeat -quiet
 sleep 2
 kill -0 "$(cat "$BASE/vnc.pid")" 2>/dev/null || fail "x11vnc no pudo iniciar; revisa $BASE/vnc.log."
 
@@ -171,7 +176,7 @@ log "Configurando tunel USB ADB..."
 adb -s "$DEVICE" reverse "tcp:$PORT" "tcp:$PORT" || fail "No se pudo crear ADB reverse."
 
 log "Conectando mouse y teclado entre los dos escritorios..."
-start_group x2x env DISPLAY="$DISPLAY" x2x -from "$DISPLAY" -to :1 -east
+start_group x2x env DISPLAY="$DISPLAY" x2x -from "$DISPLAY" -to "$VIRTUAL_DISPLAY" -east
 sleep 2
 kill -0 "$(cat "$BASE/x2x.pid")" 2>/dev/null || fail "x2x no pudo iniciar; revisa $BASE/x2x.log."
 
@@ -179,7 +184,7 @@ echo
 echo "=============================================="
 echo " NILEXT - ESCRITORIO KALI INDEPENDIENTE"
 echo "=============================================="
-echo " Escritorio virtual: :1 (${W}x${H})"
+echo " Escritorio virtual: $VIRTUAL_DISPLAY (${W}x${H})"
 echo " AVNC: 127.0.0.1:$PORT"
 echo " Conexion: USB / ADB reverse"
 echo " Mouse y teclado: cruza el borde derecho"
