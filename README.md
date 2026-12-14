@@ -26,6 +26,9 @@ sudo apt update
 sudo apt install -y adb xvfb x11vnc x2x xfce4 dbus-x11
 sudo install -m755 nilext /usr/local/bin/nilext
 ```
+  MOVIL:
+  ir a https://f-droid.org/es/packages/com.gaurav.avnc/
+  descargar APK version mas reciente, en este caso 3.3.1
 
 ## Uso
 
@@ -33,7 +36,7 @@ sudo install -m755 nilext /usr/local/bin/nilext
 2. Ejecuta `nilext` desde una terminal del escritorio Kali.
 3. En AVNC configura:
    - Host: `127.0.0.1`
-   - Puerto: `5900`
+   - Puerto: `5901`
    - Contraseña: vacía
 4. Para pasar el mouse y teclado al escritorio Android, mueve el puntero por el borde derecho de la pantalla principal.
 5. Para detener todos los procesos y retirar el tunel USB ejecuta `nilext stop`.
