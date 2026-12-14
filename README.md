@@ -1,73 +1,51 @@
-# NILEXT v2.2
+# NILEXT
 
-Android como monitor logico extendido de Linux mediante USB.
+Android como pantalla remota de un **segundo escritorio XFCE independiente** en Kali Linux, conectado por USB.
 
-## Caracteristicas
+## Funcionamiento
 
-- Extension del framebuffer X11.
-- Monitor logico adicional mediante RandR.
-- Cursor continuo entre regiones del escritorio.
-- Transmision VNC de la region adicional.
-- Conexion USB mediante ADB Reverse.
-- Control remoto mediante AVNC.
-- Clic, arrastre, scroll y teclado mediante VNC.
-- Restauracion del escritorio al salir.
+NILEXT no modifica la resolucion ni el framebuffer del escritorio principal. Crea un servidor X virtual en `:1` con Xvfb y ejecuta una sesion XFCE separada.
 
-## Arquitectura
-
-1. ADB detecta el dispositivo Android.
-2. Se obtiene la resolucion del telefono.
-3. X11 amplia su framebuffer.
-4. RandR registra un segundo monitor logico.
-5. x11vnc comparte exclusivamente la region adicional.
-6. ADB Reverse transporta VNC por USB.
-7. AVNC recibe la pantalla y envia las acciones.
-
-## Instalacion en Kali Linux
-
-    sudo apt update
-    sudo apt install -y git adb x11vnc x11-xserver-utils
-    sudo install -m755 nilext /usr/local/bin/nilext
+- Escritorio principal: permanece en la sesion X11 actual.
+- Escritorio Android: XFCE independiente, con fondo, paneles, ventanas y configuracion propios.
+- Imagen: x11vnc transmite el display virtual por VNC.
+- Transporte: ADB Reverse lleva el puerto VNC por el cable USB.
+- Entrada: x2x permite cruzar el borde derecho del escritorio principal para enviar mouse y teclado al display virtual.
 
 ## Requisitos
 
-- Linux con sesion X11.
-- Controlador X11 que permita ampliar el framebuffer.
-- Android con depuracion USB.
-- Cable USB con transferencia de datos.
-- ADB autorizado.
+- Kali Linux con XFCE en una sesion X11.
+- Android con depuracion USB activada y ordenador autorizado.
+- Cable USB de datos.
 - AVNC instalado en Android.
 
-## Configuracion de AVNC
+## Instalacion
 
-Host: 127.0.0.1
-Puerto: 5900
-Password: vacia
+```bash
+sudo apt update
+sudo apt install -y adb xvfb x11vnc x2x xfce4 dbus-x11
+sudo install -m755 nilext /usr/local/bin/nilext
+```
 
 ## Uso
 
-1. Conectar Android por USB.
-2. Activar depuracion USB.
-3. Autorizar el ordenador.
-4. Ejecutar nilext en Linux.
-5. Conectar desde AVNC.
+1. Conecta el Android por USB y autoriza la depuracion.
+2. Ejecuta `nilext` desde una terminal del escritorio Kali.
+3. En AVNC configura:
+   - Host: `127.0.0.1`
+   - Puerto: `5900`
+   - Contraseña: vacía
+4. Para pasar el mouse y teclado al escritorio Android, mueve el puntero por el borde derecho de la pantalla principal.
+5. Para detener todos los procesos y retirar el tunel USB ejecuta `nilext stop`.
 
-## Distribucion de pantallas
+## Archivos de estado y registros
 
-La pantalla adicional se coloca a la derecha de la principal.
-
-La region adicional empieza en la coordenada X correspondiente
-al ancho original del framebuffer.
+NILEXT guarda PID, estado y registros en `~/.local/state/nilext/`.
 
 ## Seguridad
 
-VNC se limita a localhost y el transporte se realiza por USB.
-No se habilita acceso VNC directo desde la red.
+x11vnc escucha únicamente en `127.0.0.1`; no expone el puerto VNC a la red local. La conexión desde Android utiliza ADB Reverse por USB.
 
-## Limitaciones
+## Nota
 
-NILEXT utiliza un monitor logico sobre el framebuffer X11.
-No crea una salida HDMI fisica ni garantiza compatibilidad con
-todos los controladores o gestores de ventanas.
-
-El comportamiento de ventanas y cursor depende del entorno X11.
+Este modo crea un escritorio XFCE separado. No es un monitor físico ni una extensión del mismo escritorio: las ventanas abiertas en el escritorio principal no se trasladan automáticamente al escritorio virtual.
