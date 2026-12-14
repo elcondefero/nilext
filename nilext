@@ -52,10 +52,11 @@ stop_services() {
     stop_group xfce
     stop_group xvfb
     cleanup_stale_display
+    if [[ -s "$BASE/port" ]]; then PORT=$(cat "$BASE/port"); fi
     if [[ -s "$BASE/device" ]]; then
         adb -s "$(cat "$BASE/device")" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true
     fi
-    rm -f "$BASE/device" "$BASE/display"
+    rm -f "$BASE/device" "$BASE/display" "$BASE/port"
     log "Escritorio virtual detenido."
 }
 
@@ -86,7 +87,7 @@ launch_virtual_app() {
         exit 1
     }
 
-    log "Abriendo $app en el escritorio virtual :1..."
+    log "Abriendo $app en el escritorio virtual $VIRTUAL_DISPLAY..."
     setsid dbus-run-session -- env DISPLAY="$VIRTUAL_DISPLAY" \
         XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 \
         "$app" "$@" >>"$BASE/apps.log" 2>&1 </dev/null &
@@ -121,7 +122,7 @@ fi
 
 [[ "${XDG_SESSION_TYPE:-}" == "x11" ]] || fail "Ejecuta NILEXT desde tu sesion XFCE/X11."
 [[ -n "${DISPLAY:-}" ]] || fail "DISPLAY no esta definido."
-for cmd in adb Xvfb x11vnc x2x dbus-run-session startxfce4 setsid; do
+for cmd in adb Xvfb x11vnc x2x dbus-run-session startxfce4 setsid ss; do
     command -v "$cmd" >/dev/null 2>&1 || fail "Falta $cmd."
 done
 
@@ -167,7 +168,18 @@ start_group xfce dbus-run-session -- env -u SESSION_MANAGER DISPLAY="$VIRTUAL_DI
 sleep 7
 kill -0 "$(cat "$BASE/xfce.pid")" 2>/dev/null || fail "XFCE no pudo iniciar; revisa $BASE/xfce.log."
 
-log "Iniciando VNC local para AVNC..."
+# Seleccionar un puerto libre sin interferir con servidores VNC existentes.
+PORT=""
+for candidate in $(seq 5900 5920); do
+    if ! ss -H -ltn "sport = :$candidate" 2>/dev/null | grep -q .; then
+        PORT="$candidate"
+        break
+    fi
+done
+[[ -n "$PORT" ]] || fail "No hay puertos VNC libres entre 5900 y 5920."
+printf '%s\\n' "$PORT" > "$BASE/port"
+
+log "Iniciando VNC local para AVNC en el puerto $PORT..."
 start_group vnc x11vnc -display "$VIRTUAL_DISPLAY" -forever -shared -nopw -localhost -rfbport "$PORT" -xkb -repeat -quiet
 sleep 2
 kill -0 "$(cat "$BASE/vnc.pid")" 2>/dev/null || fail "x11vnc no pudo iniciar; revisa $BASE/vnc.log."
