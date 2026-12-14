@@ -21,12 +21,32 @@ stop_group() {
     rm -f "$file"
 }
 
+
+cleanup_stale_display() {
+    local lock="/tmp/.X1-lock" socket="/tmp/.X11-unix/X1" pid=""
+    if [[ -f "$lock" ]]; then
+        pid=$(tr -cd '0-9' < "$lock" 2>/dev/null || true)
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$lock"
+    fi
+    # Remove only a stale socket; never touch a live X server.
+    if [[ -S "$socket" ]]; then
+        if command -v fuser >/dev/null 2>&1 && fuser "$socket" >/dev/null 2>&1; then
+            return 0
+        fi
+        rm -f "$socket"
+    fi
+}
+
 stop_services() {
     log "Deteniendo escritorio virtual..."
     stop_group x2x
     stop_group vnc
     stop_group xfce
     stop_group xvfb
+    cleanup_stale_display
     if [[ -s "$BASE/device" ]]; then
         adb -s "$(cat "$BASE/device")" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true
     fi
@@ -116,7 +136,15 @@ if (( W < H )); then
     H=$TMP
 fi
 
-[[ ! -e /tmp/.X1-lock ]] || fail "El display :1 ya esta ocupado. Usa nilext stop o libera ese display."
+cleanup_stale_display
+if [[ -e /tmp/.X1-lock || -S /tmp/.X11-unix/X1 ]]; then
+    LOCK_PID=$(tr -cd '0-9' < /tmp/.X1-lock 2>/dev/null || true)
+    OWNER="desconocido"
+    if [[ "$LOCK_PID" =~ ^[0-9]+$ ]] && kill -0 "$LOCK_PID" 2>/dev/null; then
+        OWNER=$(ps -p "$LOCK_PID" -o comm= 2>/dev/null | xargs || echo "desconocido")
+    fi
+    fail "El display :1 sigue activo (PID: ${LOCK_PID:-?}, proceso: $OWNER). No lo eliminare porque podria ser otro escritorio X."
+fi
 printf '%s\n' "$DEVICE" > "$BASE/device"
 
 log "Iniciando Xvfb :1 en ${W}x${H}..."
