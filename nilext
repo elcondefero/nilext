@@ -41,13 +41,54 @@ start_group() {
     echo "$!" > "$BASE/$name.pid"
 }
 
+# Abrir aplicaciones directamente en el escritorio virtual.
+launch_virtual_app() {
+    [[ -f "$BASE/xvfb.pid" ]] && kill -0 "$(cat "$BASE/xvfb.pid")" 2>/dev/null || {
+        log "El escritorio NILEXT no esta iniciado. Ejecuta primero: nilext"
+        exit 1
+    }
+    [[ -f "$BASE/xfce.pid" ]] && kill -0 "$(cat "$BASE/xfce.pid")" 2>/dev/null || {
+        log "La sesion XFCE virtual no esta activa. Ejecuta: nilext stop && nilext"
+        exit 1
+    }
+
+    local app="$1"
+    shift
+    command -v "$app" >/dev/null 2>&1 || {
+        log "No encuentro '$app'. Instala la aplicacion y vuelve a intentarlo."
+        exit 1
+    }
+
+    log "Abriendo $app en el escritorio virtual :1..."
+    setsid dbus-run-session -- env DISPLAY="$VIRTUAL_DISPLAY" \
+        XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 \
+        "$app" "$@" >>"$BASE/apps.log" 2>&1 </dev/null &
+    echo "$!" > "$BASE/app-$app.pid"
+}
+
+if [[ "${1:-}" == "firefox" ]]; then
+    shift
+    launch_virtual_app firefox --no-remote --new-instance "$@"
+    exit 0
+fi
+
+if [[ "${1:-}" == "open" ]]; then
+    shift
+    [[ -n "${1:-}" ]] || {
+        echo "Uso: nilext open <aplicacion> [argumentos...]"
+        exit 2
+    }
+    launch_virtual_app "$@"
+    exit 0
+fi
+
 if [[ "${1:-}" == "stop" ]]; then
     stop_services
     exit 0
 fi
 
 [[ "${1:-}" != "--help" ]] || {
-    echo "Uso: nilext [stop]"
+    echo "Uso: nilext [stop|firefox|open <aplicacion>]"
     exit 0
 }
 
