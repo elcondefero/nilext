@@ -1,83 +1,117 @@
-#!/bin/bash
-# ============================================================
-#  nilext v2.1 - tu Android como segundo monitor real (por USB)
-#  Comportamiento identico a conectar una pantalla HDMI:
-#  el raton pasa de tu pantalla al movil con continuidad.
-# ============================================================
-set -u
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
 PORT=5900
+MONITOR="NILEXT"
 VPID=""
-OUT=""
+EXTENDED=0
+OLD_W=""
+OLD_H=""
+
+fail() {
+    echo "[!] $1" >&2
+    exit 1
+}
 
 cleanup() {
-  if [ -n "$OUT" ]; then
-    xrandr --output "$OUT" --off 2>/dev/null
-    xrandr --delmode "$OUT" nilextmode 2>/dev/null
-    xrandr --rmmode nilextmode 2>/dev/null
-  fi
-  [ -n "$VPID" ] && kill "$VPID" 2>/dev/null
-  adb reverse --remove tcp:$PORT 2>/dev/null
-  echo "[+] Escritorio restaurado. Hasta pronto."
-}
-trap cleanup EXIT INT TERM
+    echo
+    echo "[+] Restaurando escritorio..."
 
-# --- 1. Comprobar herramientas
-for t in adb xrandr cvt x11vnc; do
-  command -v $t >/dev/null || { echo "[!] Falta $t. sudo apt install $t"; exit 1; }
+    if [[ "$EXTENDED" -eq 1 ]]; then
+        xrandr --delmonitor "$MONITOR" 2>/dev/null || true
+        xrandr --fb "${OLD_W}x${OLD_H}" 2>/dev/null || true
+    fi
+
+    if [[ -n "$VPID" ]]; then
+        kill "$VPID" 2>/dev/null || true
+        wait "$VPID" 2>/dev/null || true
+    fi
+
+    adb reverse --remove "tcp:$PORT" 2>/dev/null || true
+    echo "[+] Restauracion terminada."
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+[[ "${XDG_SESSION_TYPE:-}" == "x11" ]] || fail "Se necesita una sesion X11."
+[[ -n "${DISPLAY:-}" ]] || fail "DISPLAY no esta definido."
+
+for tool in adb xrandr x11vnc; do
+    command -v "$tool" >/dev/null 2>&1 || fail "Falta instalar: $tool"
 done
 
-# --- 2. Detectar movil
-DEVS=$(adb devices | awk 'NR>2 && $2=="device"')
-[ -n "$DEVS" ] || { echo "[!] Movil no detectado. Activa 'Depuracion USB', conecta el cable y acepta el permiso en el movil."; exit 1; }
-echo "[+] Movil: $(adb devices -l | awk 'NR>2{print $1, $3, $4; exit}')"
+echo "[+] Comprobando Android..."
+adb start-server >/dev/null
 
-# --- 3. Resolucion del movil (siempre horizontal)
-RAW=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1)
-W=${RAW%x*}; H=${RAW#*x}
-if [ "$H" -gt "$W" ]; then T=$W; W=$H; H=$T; fi
-echo "[+] Monitor virtual: ${W}x${H} (resolucion de tu movil)"
+DEVICE=$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')
+[[ -n "$DEVICE" ]] || fail "No se detecto Android por ADB."
 
-# --- 4. Crear el monitor virtual (como enchufar un HDMI)
-MODELINE=$(cvt "$W" "$H" 60 | awk '/modeline/{print $3, $4, $5, $6, $7, $8, $9, $10, $11}')
-xrandr --newmode nilextmode $MODELINE 2>/dev/null
+RAW=$(adb -s "$DEVICE" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -n1)
+[[ -n "$RAW" ]] || fail "No se pudo obtener la resolucion del telefono."
 
-PRIMARY=$(xrandr | awk '/ connected primary/{print $1; exit}')
-[ -z "$PRIMARY" ] && PRIMARY=$(xrandr | awk '/ connected/{print $1; exit}')
+W=${RAW%x*}
+H=${RAW#*x}
 
-# buscar una salida fisica "desconectada" para enganchar el monitor virtual
-OUT=$(xrandr | awk '/ disconnected/{print $1; exit}')
-if [ -z "$OUT" ]; then
-  echo "[!] Tu GPU no expone salidas libres. Uso un escritorio virtual Xephyr alternativo."
-  echo "[!] Prueba desactivar Wayland o ejecutar: nilext --fallback"
-  exit 1
+if (( H > W )); then
+    TEMP=$W
+    W=$H
+    H=$TEMP
 fi
-xrandr --addmode "$OUT" nilextmode
-xrandr --output "$OUT" --mode nilextmode --right-of "$PRIMARY"
-sleep 1
 
-# geometria real que ocupa el monitor virtual
-GEOM=$(xrandr --current | awk -v o="$OUT" '$1==o{print $4}')
-CX=$(echo "$GEOM" | cut -d+ -f2 | cut -d+ -f1)
-CY=$(echo "$GEOM" | cut -d+ -f2 | cut -d+ -f2)
-echo "[+] HDMI virtual activo: salida '$OUT' en ${CX}+${CY}, a la derecha de '$PRIMARY'"
-echo "[+] Mueve el raton al borde derecho de tu pantalla: entrara al movil."
+echo "[+] Resolucion Android: ${W}x${H}"
 
-# --- 5. Compartir SOLO ese trozo de escritorio por VNC (solo localhost)
-x11vnc -clip "${W}x${H}+${CX}+${CY}" -forever -shared -nopw -listen localhost -quiet &
+INFO=$(xrandr --current | sed -n 's/.*current \([0-9]*\) x \([0-9]*\), maximum \([0-9]*\) x \([0-9]*\).*/\1 \2 \3 \4/p' | head -n1)
+[[ -n "$INFO" ]] || fail "No se pudo leer la resolucion X11."
+
+read -r OLD_W OLD_H MAX_W MAX_H <<< "$INFO"
+
+NEW_W=$((OLD_W + W))
+NEW_H=$((OLD_H > H ? OLD_H : H))
+
+(( NEW_W <= MAX_W && NEW_H <= MAX_H )) || fail "La resolucion excede el limite X11."
+
+echo "[+] Ampliando framebuffer..."
+xrandr --fb "${NEW_W}x${NEW_H}" || fail "El controlador X11 rechazo la ampliacion."
+
+EXTENDED=1
+
+echo "[+] Creando monitor logico..."
+xrandr --delmonitor "$MONITOR" 2>/dev/null || true
+
+xrandr --setmonitor "$MONITOR" "${W}/600x${H}/340+${OLD_W}+0" none ||
+    fail "No se pudo registrar el monitor logico."
+
+xrandr --listmonitors
+
+echo "[+] Iniciando servidor VNC..."
+x11vnc \
+    -display "$DISPLAY" \
+    -clip "${W}x${H}+${OLD_W}+0" \
+    -forever \
+    -shared \
+    -nopw \
+    -listen 127.0.0.1 \
+    -rfbport "$PORT" \
+    -quiet &
+
 VPID=$!
-sleep 1
+sleep 2
 
-# --- 6. Tunel USB al movil (sin WiFi)
-adb reverse tcp:$PORT tcp:$PORT
-echo "[+] Tunel USB listo: movil -> 127.0.0.1:$PORT"
+kill -0 "$VPID" 2>/dev/null || fail "El servidor VNC no pudo iniciarse."
 
-echo ""
-echo "============================================================"
-echo "  En el movil, conecta el perfil AVNC:"
-echo "     Host: 127.0.0.1   Puerto: $PORT   Sin password"
-echo "  Control: 1 dedo = raton | 2 dedos = scroll"
-echo "           teclado de AVNC = escribir en el PC"
-echo "  Ctrl+C aqui apaga todo y restaura tu escritorio."
-echo "============================================================"
+echo "[+] Configurando tunel USB..."
+adb -s "$DEVICE" reverse "tcp:$PORT" "tcp:$PORT"
 
-wait $VPID
+echo
+echo "======================================"
+echo " NILEXT ESTA ACTIVO"
+echo "======================================"
+echo " Monitor: ${W}x${H}"
+echo " Host AVNC: 127.0.0.1"
+echo " Puerto: $PORT"
+echo " Conexion: USB"
+echo " Ctrl+C para restaurar el escritorio"
+echo "======================================"
+
+wait "$VPID"
